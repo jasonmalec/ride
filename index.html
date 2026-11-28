@@ -94,7 +94,12 @@ body.sheet-open{overflow:hidden}
 .field select{border:0;border-bottom:1.5px solid var(--brass);background:transparent;padding:6px 2px;font-weight:600;font-size:16px}
 
 /* Ride */
-body.riding{background:var(--pine);color:#F3F6F2}
+body.riding{background:var(--pine);color:#F3F6F2;transition:background-color .6s ease;--soft:rgba(255,255,255,.09)}
+body.riding[data-zone="low"]{background:#7A5C00;--night-mute:rgba(255,255,255,.78)}
+body.riding[data-zone="high"]{background:#8A1C1C;--night-mute:rgba(255,255,255,.78)}
+body.riding[data-zone="low"] #rHr{color:#FFDD55}
+body.riding[data-zone="high"] #rHr{color:#FFC2B8}
+@media (prefers-reduced-motion:reduce){body.riding{transition:none}}
 #ride{padding-bottom:28px}
 #ride .where{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
 #blockLabel{font:500 26px/1.15 var(--display)}
@@ -105,21 +110,21 @@ body.riding{background:var(--pine);color:#F3F6F2}
 .hrcap{color:var(--night-mute);font-size:15px}
 .hrcap b{color:#F3F6F2;font-weight:600}
 #rDiff{font-weight:600;font-size:18px;margin-top:10px;min-height:1.5em}
-.level{position:relative;height:34px;margin:10px 4px 4px;border-radius:17px;background:var(--pine-2)}
+.level{position:relative;height:34px;margin:10px 4px 4px;border-radius:17px;background:var(--soft)}
 .level .band{position:absolute;top:0;bottom:0;left:35%;width:30%;background:rgba(159,216,184,.18);border-left:1px solid rgba(159,216,184,.5);border-right:1px solid rgba(159,216,184,.5)}
 .level .mid{position:absolute;top:-4px;bottom:-4px;left:50%;width:1px;background:var(--brass-lt)}
 .level .bub{position:absolute;top:5px;width:24px;height:24px;margin-left:-12px;border-radius:50%;background:var(--mint);left:50%;transition:left .8s ease,background .4s}
 .level-scale{display:flex;justify-content:space-between;color:var(--night-mute);font-size:12px;margin:0 4px}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);margin:22px 0 16px;border-top:1px solid var(--pine-2);border-bottom:1px solid var(--pine-2)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);margin:22px 0 16px;border-top:1px solid var(--soft);border-bottom:1px solid var(--soft)}
 .stats div{padding:12px 0;text-align:center}
-.stats div+div{border-left:1px solid var(--pine-2)}
+.stats div+div{border-left:1px solid var(--soft)}
 .stats b{display:block;font:600 22px/1.2 var(--ui);font-variant-numeric:tabular-nums}
 .stats span{font-size:12px;color:var(--night-mute)}
 .key{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--night-mute);margin-top:6px}
 .key i{display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:6px}
 #rideWarn{display:none;border:1px solid var(--peach);color:#FFE3D4;border-radius:12px;padding:10px 12px;font-size:15px;margin-bottom:14px}
 .ctl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
-.ctl button{background:var(--pine-2);border:0;color:#F3F6F2;border-radius:14px;min-height:58px;font-weight:600;font-size:16px}
+.ctl button{background:var(--soft);border:0;color:#F3F6F2;border-radius:14px;min-height:58px;font-weight:600;font-size:16px}
 #btnEnd{display:block;margin:16px auto 0;background:none;border:0;color:var(--night-mute);padding:12px;text-decoration:underline;text-underline-offset:4px}
 
 /* Done */
@@ -382,6 +387,7 @@ if (typeof module !== 'undefined') module.exports = Core;
   function show(id) {
     ['welcome', 'build', 'ride', 'done'].forEach(function (s) { $(s).classList.toggle('on', s === id); });
     document.body.classList.toggle('riding', id === 'ride');
+    if (id !== 'ride') document.body.removeAttribute('data-zone');
     window.scrollTo(0, 0);
   }
 
@@ -576,7 +582,7 @@ if (typeof module !== 'undefined') module.exports = Core;
   }
   function chartSvg(plan, dark, hrPts, cursorT) {
     if (!plan.segs.length) return '';
-    var c = dark ? { grid: '#1B4638', text: '#A8BBB1', line: '#D9BC7A', fill: 'rgba(217,188,122,.10)', hr: '#F3F6F2' } : { grid: '#D5D9D2', text: '#66716B', line: '#12352B', fill: 'rgba(18,53,43,.07)', hr: '#A9853C' };
+    var c = dark ? { grid: 'rgba(255,255,255,.12)', text: '#C9D3CD', line: '#D9BC7A', fill: 'rgba(217,188,122,.10)', hr: '#F3F6F2' } : { grid: '#D5D9D2', text: '#66716B', line: '#12352B', fill: 'rgba(18,53,43,.07)', hr: '#A9853C' };
     var pw = hrPts ? hrPts.filter(function (p) { return p[2] != null; }) : [];
     var R = hrPts ? 46 : PAD.r;
     var sc = scale(plan, hrPts ? hrPts.map(function (p) { return p[1]; }) : null, R), out = '', base = H - PAD.b;
@@ -844,7 +850,12 @@ if (typeof module !== 'undefined') module.exports = Core;
     $('rHr').textContent = hrFresh ? live.hr : '--';
     var d = hrFresh ? Math.round(live.hr - target) : null, el = $('rDiff'), bub = $('bub');
     el.textContent = d == null ? ' ' : Math.abs(d) <= 1 ? 'On target' : Math.abs(d) + (d > 0 ? ' above target' : ' below target');
-    var col = d == null ? '#A8BBB1' : Math.abs(d) <= 3 ? '#9FD8B8' : d > 0 ? '#F2A07B' : '#A9C4E8';
+    // Outside the goal zone (more than 3 bpm off), the whole screen turns yellow when below and red when above.
+    // It returns to green once heart rate is back within 2 bpm, so it does not flicker at the edge.
+    var was = r.zone || 'in';
+    var zone = d == null ? 'in' : d > 3 ? 'high' : d < -3 ? 'low' : Math.abs(d) <= 2 ? 'in' : was;
+    r.zone = zone; document.body.setAttribute('data-zone', zone);
+    var col = d == null ? '#A8BBB1' : zone === 'in' ? '#9FD8B8' : zone === 'high' ? '#FFFFFF' : '#FFE680';
     el.style.color = col; bub.style.background = col;
     bub.style.left = (50 + Math.max(-10, Math.min(10, d || 0)) * 4.6) + '%';
     $('rPow').textContent = live.power != null && now - live.powerAt < 5000 ? live.power : '--';
