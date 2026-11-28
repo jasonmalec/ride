@@ -444,15 +444,39 @@ if (typeof module !== 'undefined') module.exports = Core;
       return { type: x[0], from: pct(x[1]), to: pct(x[2]), min: x[3] };
     });
   }
-  function useTemplate(i) { blocks = fromTemplate(TEMPLATES[i]); wName = TEMPLATES[i].name; }
+  function useTemplate(i) { blocks = fromTemplate(TEMPLATES[i]); autoName = true; wName = describe(blocks); }
+  // A plain name built from the blocks, used until the rider types their own.
+  function describe(bs) {
+    var holds = bs.filter(function (b) { return b.type === 'hold' && b.min > 0; });
+    var top = 0;
+    bs.forEach(function (b) { top = Math.max(top, b.type === 'hold' ? b.hr : Math.max(b.from, b.to)); });
+    if (!bs.length) return '';
+    if (!holds.length) return 'Ramp to ' + top + ' bpm';
+    if (holds.length === 1) {
+      var h = holds[0];
+      return (h.repeats > 1 ? h.repeats + ' \u00d7 ' : '') + h.min + ' min at ' + h.hr + ' bpm';
+    }
+    var hrs = holds.map(function (h) { return h.hr; }), peak = hrs.indexOf(Math.max.apply(null, hrs));
+    var same = hrs.every(function (v) { return v === hrs[0]; });
+    var rising = hrs.every(function (v, i) { return i === 0 || v > hrs[i - 1]; });
+    var falling = hrs.every(function (v, i) { return i === 0 || v < hrs[i - 1]; });
+    var pyramid = peak > 0 && peak < hrs.length - 1 && hrs.every(function (v, i) { return i === 0 || (i <= peak ? v > hrs[i - 1] : v < hrs[i - 1]); });
+    if (pyramid) return 'Pyramid to ' + top + ' bpm';
+    if (rising) return 'Steps up to ' + top + ' bpm';
+    if (falling) return 'Steps down from ' + top + ' bpm';
+    if (same) return holds.length + ' holds at ' + hrs[0] + ' bpm';
+    return holds.length + ' holds, up to ' + top + ' bpm';
+  }
 
   // ---------- Workout builder ----------
   var cur = load('atl.cur', null);
   var blocks = cur ? cur.blocks : null, wName = cur ? cur.name : '';
+  // The name follows the blocks unless the rider typed one. Older saves had no flag: template names count as automatic.
+  var autoName = cur ? (cur.auto != null ? cur.auto : (!cur.name || ['Steady 45', 'Three by eight', 'Pyramid'].indexOf(cur.name) >= 0)) : true;
   // A shared link carries the workout in the address.
   try {
     var m = location.hash.match(/^#w=(.+)$/);
-    if (m) { var sh = JSON.parse(decodeURIComponent(escape(atob(m[1])))); if (sh && sh.b && sh.b.length) { blocks = sh.b; wName = sh.n || 'Shared workout'; } }
+    if (m) { var sh = JSON.parse(decodeURIComponent(escape(atob(m[1])))); if (sh && sh.b && sh.b.length) { blocks = sh.b; wName = sh.n || ''; autoName = !sh.n; } }
   } catch (e) {}
 
   var GLYPH = {
@@ -517,7 +541,8 @@ if (typeof module !== 'undefined') module.exports = Core;
       renderBlocks();
     });
   });
-  $('wName').addEventListener('input', function () { wName = $('wName').value; save('atl.cur', { name: wName, blocks: blocks }); });
+  $('wName').addEventListener('input', function () { wName = $('wName').value; autoName = !wName.trim(); save('atl.cur', { name: wName, blocks: blocks, auto: autoName }); });
+  $('wName').addEventListener('blur', function () { if (autoName) { wName = describe(blocks); $('wName').value = wName; } });
   function validate() {
     var ok = blocks.length > 0;
     blocks.forEach(function (b, i) {
@@ -582,7 +607,8 @@ if (typeof module !== 'undefined') module.exports = Core;
     return out;
   }
   function drawPlan() {
-    save('atl.cur', { name: wName, blocks: blocks });
+    if (autoName) { wName = describe(blocks); if (document.activeElement !== $('wName')) $('wName').value = wName; }
+    save('atl.cur', { name: wName, blocks: blocks, auto: autoName });
     var plan = Core.expand(blocks), ok = validate();
     $('planChart').innerHTML = chartSvg(plan, false);
     var mins = Math.round(plan.total / 60), n = plan.segs.length;
@@ -603,7 +629,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     var el = ev.target.closest('button'); if (!el) return;
     var all = load('atl.saved', {});
     if (el.dataset.tpl != null) { useTemplate(+el.dataset.tpl); }
-    else if (el.dataset.saved) { blocks = JSON.parse(JSON.stringify(all[el.dataset.saved])); wName = el.dataset.saved; }
+    else if (el.dataset.saved) { blocks = JSON.parse(JSON.stringify(all[el.dataset.saved])); wName = el.dataset.saved; autoName = false; }
     else if (el.dataset.forget) { delete all[el.dataset.forget]; save('atl.saved', all); renderLibrary(); return; }
     else return;
     $('wName').value = wName; renderBlocks(); closeSheets();
