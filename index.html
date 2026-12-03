@@ -241,6 +241,7 @@ body.riding[data-zone="high"] #rHr{color:#FFC2B8}
   <h3>How it works</h3>
   <p>You choose a heart rate for each block. Every second, this page reads your strap and nudges the trainer's resistance up or down to bring you to that number.</p>
   <p>Heart rate answers a change in effort about a minute late. Expect to sit within a few beats of target once a block settles, and further off for the first minute or two after a big change.</p>
+  <p>For the same reason, the target never jumps. Where two blocks sit at different heart rates, the page adds a gradual transition between them and counts that time in the workout's length. You can change how fast the target may move under Your numbers.</p>
   <h2>Riding with Zwift</h2>
   <ol class="steps">
     <li>Open this page on a second device, such as your phone. Keep it on screen for the whole ride.</li>
@@ -273,6 +274,7 @@ body.riding[data-zone="high"] #rHr{color:#FFC2B8}
   <div class="field"><label for="cCeil">Heart rate ceiling. Resistance drops to the minimum if you reach it.</label><span><input class="num" id="cCeil" type="number" inputmode="numeric"> bpm</span></div>
   <div class="field"><label for="cMaxP">Highest power the trainer may set</label><span><input class="num" id="cMaxP" type="number" inputmode="numeric"> watts</span></div>
   <div class="field"><label for="cMinP">Lowest power the trainer may set</label><span><input class="num" id="cMinP" type="number" inputmode="numeric"> watts</span></div>
+  <div class="field"><label for="cRate">Fastest the target heart rate may change</label><span><input class="num" id="cRate" type="number" inputmode="numeric"> bpm a minute</span></div>
   <div class="field"><label for="cResp">How quickly resistance reacts</label><select id="cResp"><option value="gentle">Gently</option><option value="normal">Normally</option><option value="fast">Quickly</option></select></div>
   <button class="btn solid wide done" data-close>Done</button>
 </div></div>
@@ -281,7 +283,7 @@ body.riding[data-zone="high"] #rHr{color:#FFC2B8}
 // ---- Core logic: no browser APIs, so it can be tested on its own ----
 var Core = (function () {
   // Turn the block list into a flat timeline of segments.
-  function expand(blocks) {
+  function expand(blocks, rate) {
     var segs = [];
     blocks.forEach(function (b) {
       if (b.type === 'hold') {
@@ -296,8 +298,24 @@ var Core = (function () {
     });
     var t = 0;
     segs = segs.filter(function (s) { return s.dur > 0 && isFinite(s.dur) && isFinite(s.from) && isFinite(s.to); });
+    // Heart rate cannot jump, so wherever two neighbours meet at different rates, add a gradual transition.
+    // rate is the fastest the target may change, in bpm per minute.
+    var ease = 0;
+    if (rate > 0) {
+      var out = [];
+      segs.forEach(function (s, i) {
+        var prev = out[out.length - 1];
+        if (prev && prev.to !== s.from) {
+          var d = (Math.abs(s.from - prev.to) / rate) * 60;
+          out.push({ kind: 'ease', from: prev.to, to: s.from, dur: d, label: (s.from > prev.to ? 'Ease up to ' : 'Ease down to ') + s.from });
+          ease += d;
+        }
+        out.push(s);
+      });
+      segs = out;
+    }
     segs.forEach(function (s) { s.start = t; t += s.dur; s.end = t; });
-    return { segs: segs, total: t };
+    return { segs: segs, total: t, ease: ease };
   }
   // Target heart rate at time t (seconds).
   function at(plan, t) {
@@ -399,10 +417,11 @@ if (typeof module !== 'undefined') module.exports = Core;
     if (!c.ceil) c.ceil = Math.round(c.maxHr * 0.95);
     if (!c.maxP) c.maxP = c.ftpKnown ? Math.round(c.ftp * 1.2) : 300;
     if (!c.minP) c.minP = 60;
+    if (!(c.rate >= 2 && c.rate <= 20)) c.rate = 8;
     if (!c.resp) c.resp = 'normal';
     return c;
   }
-  var cfgMap = { cMaxHr: 'maxHr', cFtp: 'ftp', cCeil: 'ceil', cMaxP: 'maxP', cMinP: 'minP' };
+  var cfgMap = { cMaxHr: 'maxHr', cFtp: 'ftp', cCeil: 'ceil', cMaxP: 'maxP', cMinP: 'minP', cRate: 'rate' };
   function fillNumbers() {
     Object.keys(cfgMap).forEach(function (id) { $(id).value = (id === 'cFtp' && !cfg.ftpKnown) ? '' : cfg[cfgMap[id]]; });
     $('cResp').value = cfg.resp;
@@ -412,6 +431,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     $(id).addEventListener('input', function () {
       var n = parseFloat($(id).value);
       if (!(isFinite(n) && n > 0)) return;
+      if (id === 'cRate' && (n < 2 || n > 20)) return;
       if (id === 'cMaxHr') {
         if (n < 100 || n > 230) return;
         // The ceiling follows the maximum unless the rider set their own.
@@ -558,6 +578,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       else if (b.type === 'hold' && b.repeats > 1 && !(b.recMin > 0)) msg = 'Give the recovery a length in minutes.';
       else if (hrs.some(function (h) { return !(h >= 60); })) msg = 'Heart rate must be 60 bpm or higher.';
       else if (hrs.some(function (h) { return h >= cfg.ceil; })) msg = 'Keep this below your ceiling of ' + cfg.ceil + ' bpm, or raise the ceiling under Your numbers.';
+      else if (b.type !== 'hold' && b.min < Math.abs(b.to - b.from) / cfg.rate - 0.01) msg = 'Too steep for a heart to follow. Give this ramp at least ' + Math.ceil(Math.abs(b.to - b.from) / cfg.rate) + ' minutes, or narrow the range.';
       else if (b.type === 'up' && !(b.to > b.from)) msg = 'A ramp up must end higher than it starts.';
       else if (b.type === 'down' && !(b.to < b.from)) msg = 'A ramp down must end lower than it starts.';
       var el = document.querySelector('[data-err="' + i + '"]'); if (el) el.textContent = msg;
@@ -615,10 +636,11 @@ if (typeof module !== 'undefined') module.exports = Core;
   function drawPlan() {
     if (autoName) { wName = describe(blocks); if (document.activeElement !== $('wName')) $('wName').value = wName; }
     save('atl.cur', { name: wName, blocks: blocks, auto: autoName });
-    var plan = Core.expand(blocks), ok = validate();
+    var plan = Core.expand(blocks, cfg.rate), ok = validate();
     $('planChart').innerHTML = chartSvg(plan, false);
     var mins = Math.round(plan.total / 60), n = plan.segs.length;
-    $('planInfo').textContent = n ? mins + ' minutes, ' + n + (n === 1 ? ' block' : ' blocks') : 'Add a block to begin';
+    var em = Math.round(plan.ease / 60);
+    $('planInfo').textContent = n ? mins + ' minutes' + (em ? ', including ' + em + ' of gradual transitions' : '') : 'Add a block to begin';
     planOk = ok; updateStart();
   }
   var planOk = false;
@@ -765,7 +787,7 @@ if (typeof module !== 'undefined') module.exports = Core;
   function start(demo) {
     if (!planOk) return;
     ride = {
-      plan: Core.expand(blocks), ctrl: new Core.Controller(cfg), sim: demo ? new Core.Sim() : null, demo: demo,
+      plan: Core.expand(blocks, cfg.rate), eff: null, ctrl: new Core.Controller(cfg), sim: demo ? new Core.Sim() : null, demo: demo,
       elapsed: 0, last: Date.now(), paused: false, bias: 0, pts: [], lastPt: -99, lastSent: null, lastSentAt: 0,
       idleSince: null, overCeil: false, cmd: null, n: 0, inBand: 0, sumHr: 0, sumP: 0, nP: 0, pAcc: 0, pAccN: 0
     };
@@ -796,8 +818,13 @@ if (typeof module !== 'undefined') module.exports = Core;
     var running = !r.paused && !idle;
     if (running) r.elapsed += dt;
     if (r.elapsed >= r.plan.total) return null;
-    var pos = Core.at(r.plan, r.elapsed), target = pos.target + r.bias;
+    var pos = Core.at(r.plan, r.elapsed), planned = pos.target + r.bias;
     var hrFresh = live.hr != null && now - live.hrAt < 10000 && live.hr > 30;
+    // The target the trainer works toward never jumps. It starts at the rider's own heart rate and
+    // moves toward the plan no faster than the set rate, including after a skip or a manual nudge.
+    if (r.eff == null) r.eff = hrFresh ? Math.min(cfg.ceil - 1, live.hr) : planned;
+    if (running) { var maxMove = cfg.rate / 60 * dt; r.eff += Math.max(-maxMove, Math.min(maxMove, planned - r.eff)); }
+    var target = r.eff;
     if (r.paused) { r.cmd = cfg.minP; warn = 'Paused. Resistance is at ' + cfg.minP + ' watts.'; }
     else if (!hrFresh) {
       if (now - live.hrAt > 30000 || live.hr == null) r.cmd = cfg.minP;
@@ -840,7 +867,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     paint(r, warn, now);
   }
   function paint(r, warn, now) {
-    var pos = Core.at(r.plan, r.elapsed), target = pos.target + r.bias, next = r.plan.segs[pos.idx + 1];
+    var pos = Core.at(r.plan, r.elapsed), target = r.eff != null ? r.eff : pos.target + r.bias, next = r.plan.segs[pos.idx + 1];
     var hrFresh = live.hr != null && now - live.hrAt < 10000 && live.hr > 30;
     $('blockLabel').textContent = pos.seg.label;
     $('blockCount').textContent = (pos.idx + 1) + ' of ' + r.plan.segs.length;
