@@ -67,7 +67,7 @@ ol.blocks li:first-child{border-top:1px solid var(--rule)}
 .add button{display:flex;flex-direction:column;align-items:center;gap:6px;background:var(--paper);border:1px solid var(--rule);border-radius:12px;padding:12px 4px;font-weight:600;font-size:14px;min-height:64px}
 .dev{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--rule)}
 .dev strong{display:block}
-.dev .state{font-size:14px;color:var(--mute)}
+.dev .state{display:block;font-size:14px;color:var(--mute);max-width:32em}
 .dev .state.on{color:#1B6B4A;font-weight:600}
 .dev .btn{padding:8px 16px;min-height:40px;flex:0 0 auto}
 .notice{border-left:3px solid var(--brass);padding:4px 0 4px 12px;margin:0 0 16px;font-size:15px}
@@ -759,16 +759,16 @@ if (typeof module !== 'undefined') module.exports = Core;
       })();
     });
   }
-  function failText(e) { return 'Could not connect. Close other apps using it, then try again.'; }
+  function failText(e) { return 'Found it, but could not connect' + (e && e.message ? ' (' + e.message + ')' : '') + '. Close other apps using it, then try again.'; }
   $('btnHr').addEventListener('click', function () {
     navigator.bluetooth.requestDevice({ filters: [{ services: [0x180D] }] }).then(function (dev) {
       hrDev = dev; setStatus('hr', 'Connecting', false); watch(dev, 'hr', setupHr); return setupHr(dev);
-    }).catch(function (e) { if (e && e.name !== 'NotFoundError') setStatus('hr', failText(e), false); });
+    }).catch(function (e) { setStatus('hr', e && e.name === 'NotFoundError' ? 'No strap was chosen. If yours was not in the list: put it on (most straps only switch on against skin), then disconnect it from Zwift and any other app.' : failText(e), false); });
   });
   $('btnTr').addEventListener('click', function () {
     navigator.bluetooth.requestDevice({ filters: [{ services: [0x1826] }, { services: [0x1818] }, { namePrefix: 'KICKR' }], optionalServices: [0x1826, 0x1818] }).then(function (dev) {
       trDev = dev; trChar = null; setStatus('tr', 'Connecting', false); watch(dev, 'tr', setupTrainer); return setupTrainer(dev);
-    }).catch(function (e) { if (e && e.name !== 'NotFoundError') setStatus('tr', failText(e), false); });
+    }).catch(function (e) { setStatus('tr', e && e.name === 'NotFoundError' ? 'No trainer was chosen. If yours was not in the list: pedal a few turns to wake it, then disconnect it from Zwift, the Wahoo app and any other app.' : failText(e), false); });
   });
   var hasBt = !!navigator.bluetooth;
   if (!hasBt) { $('noBt').style.display = ''; $('btnHr').disabled = true; $('btnTr').disabled = true; }
