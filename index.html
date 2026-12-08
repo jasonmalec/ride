@@ -759,13 +759,22 @@ if (typeof module !== 'undefined') module.exports = Core;
       })();
     });
   }
+  // A strap or trainer that is still connected stops advertising, so it no longer appears in
+  // Chrome's device list. Always hang up explicitly rather than leaving the connection open.
+  function release(dev) { try { if (dev && dev.gatt && dev.gatt.connected) dev.gatt.disconnect(); } catch (e) {} }
+  window.addEventListener('pagehide', function () {
+    try { if (trChar && trDev && trDev.gatt.connected && trMode === 'ftms') trChar.writeValue(new Uint8Array([0x01])); } catch (e) {}
+    var h = hrDev, t = trDev; hrDev = null; trDev = null; release(h); release(t);
+  });
   function failText(e) { return 'Found it, but could not connect' + (e && e.message ? ' (' + e.message + ')' : '') + '. Close other apps using it, then try again.'; }
   $('btnHr').addEventListener('click', function () {
+    var old = hrDev; hrDev = null; release(old); if (old) setStatus('hr', 'Not connected', false);
     navigator.bluetooth.requestDevice({ filters: [{ services: [0x180D] }] }).then(function (dev) {
       hrDev = dev; setStatus('hr', 'Connecting', false); watch(dev, 'hr', setupHr); return setupHr(dev);
     }).catch(function (e) { setStatus('hr', e && e.name === 'NotFoundError' ? 'No strap was chosen. If yours was not in the list: put it on (most straps only switch on against skin), then disconnect it from Zwift and any other app.' : failText(e), false); });
   });
   $('btnTr').addEventListener('click', function () {
+    var old = trDev; trDev = null; trChar = null; release(old); if (old) setStatus('tr', 'Not connected', false);
     navigator.bluetooth.requestDevice({ filters: [{ services: [0x1826] }, { services: [0x1818] }, { namePrefix: 'KICKR' }], optionalServices: [0x1826, 0x1818] }).then(function (dev) {
       trDev = dev; trChar = null; setStatus('tr', 'Connecting', false); watch(dev, 'tr', setupTrainer); return setupTrainer(dev);
     }).catch(function (e) { setStatus('tr', e && e.name === 'NotFoundError' ? 'No trainer was chosen. If yours was not in the list: pedal a few turns to wake it, then disconnect it from Zwift, the Wahoo app and any other app.' : failText(e), false); });
