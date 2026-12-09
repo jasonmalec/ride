@@ -831,7 +831,15 @@ if (typeof module !== 'undefined') module.exports = Core;
     var hrFresh = live.hr != null && now - live.hrAt < 10000 && live.hr > 30;
     // The target the trainer works toward never jumps. It starts at the rider's own heart rate and
     // moves toward the plan no faster than the set rate, including after a skip or a manual nudge.
-    if (r.eff == null) r.eff = hrFresh ? Math.min(cfg.ceil - 1, live.hr) : planned;
+    // The ride starts on the plan itself; the plan already begins gently.
+    if (r.eff == null) r.eff = planned;
+    // If the target is still catching up to the plan and the rider's heart is already ahead of it,
+    // move the target to the rider at once. Otherwise the app would hold back a rider who is doing
+    // exactly what the plan asks.
+    if (hrFresh && !r.paused) {
+      if (planned > r.eff && live.hr > r.eff) r.eff = Math.min(planned, live.hr);
+      else if (planned < r.eff && live.hr < r.eff) r.eff = Math.max(planned, live.hr);
+    }
     if (running) { var maxMove = cfg.rate / 60 * dt; r.eff += Math.max(-maxMove, Math.min(maxMove, planned - r.eff)); }
     var target = r.eff;
     if (r.paused) { r.cmd = cfg.minP; warn = 'Paused. Resistance is at ' + cfg.minP + ' watts.'; }
