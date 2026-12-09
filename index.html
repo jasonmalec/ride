@@ -358,9 +358,12 @@ var Core = (function () {
     var base = guessPower(target, c);
     var p = Math.max(-60, Math.min(60, g.kp * e));
     // The formula behind base is only a rough guess and can be far off for a fit rider.
-    // On the first reading of real pedaling power, start from what the rider is actually producing.
-    if (!this.seeded && measured != null && measured > 40) {
-      this.learned = Math.max(-200, Math.min(200, measured - base - p));
+    // Once the rider is near target, start from the power they are actually producing. Not earlier:
+    // at the start of a ride heart rate lags well behind power, and the pairing would mislead.
+    if (!this.seeded && measured != null && measured > 40 && Math.abs(e) <= 5) {
+      // The rider's current heart rate goes with the power they are producing now, so the
+      // correction is measured against that, not against the target.
+      this.learned = Math.max(-200, Math.min(200, measured - guessPower(hrS, c)));
       if (this.power != null) this.power = Math.max(c.minP, Math.min(c.maxP, measured));
       this.seeded = true;
     }
@@ -731,6 +734,12 @@ if (typeof module !== 'undefined') module.exports = Core;
         }).catch(function () {}).then(function () { return svc.getCharacteristic(0x2AD9); })
           .then(function (cp) {
             trChar = cp; trMode = 'ftms';
+            // The trainer answers every command: [0x80, command, result]. 1 means accepted.
+            cp.addEventListener('characteristicvaluechanged', function (ev) {
+              var v = ev.target.value; if (v.byteLength < 3 || v.getUint8(0) !== 0x80) return;
+              var op = v.getUint8(1), res = v.getUint8(2);
+              if (op === 0x05 || op === 0x00) { trRefused = res !== 1; trRefusedAt = Date.now(); }
+            });
             return cp.startNotifications().catch(function () {}).then(function () { return write(cp, [0x00]); }).then(function () { return write(cp, [0x07]).catch(function () {}); });
           });
       }).catch(function () {
@@ -756,7 +765,10 @@ if (typeof module !== 'undefined') module.exports = Core;
     if (flags & 32) o += 2;
     if (flags & 64) { live.power = v.getInt16(o, true); live.powerAt = Date.now(); }
   }
+  var trRefused = false, trRefusedAt = 0, lastControlAsk = 0;
   function sendPower(w) {
+    // If the trainer has said another app is in control, ask for control again now and then.
+    if (trRefused && trMode === 'ftms' && trChar && Date.now() - lastControlAsk > 10000) { lastControlAsk = Date.now(); write(trChar, [0x00]).catch(function () {}); }
     w = Math.round(w);
     if (!trChar || !trDev || !trDev.gatt.connected) return;
     write(trChar, [trMode === 'ftms' ? 0x05 : 0x42, w & 255, (w >> 8) & 255]).catch(function () {});
@@ -845,7 +857,17 @@ if (typeof module !== 'undefined') module.exports = Core;
     var hrFresh = live.hr != null && now - live.hrAt < 10000 && live.hr > 30;
     // The target the trainer works toward never jumps. It starts at the rider's own heart rate and
     // moves toward the plan no faster than the set rate, including after a skip or a manual nudge.
-    // The ride starts on the plan itself; the plan already begins gently.
+    // If the ride opens with a ramp up and the rider's heart is already partway up it
+    // (after a warm-up, or restarting a ride), start the ramp at their heart rate.
+    if (r.eff == null && hrFresh && !r.demo && r.elapsed < 5) {
+      var s0 = r.plan.segs[0];
+      if (s0 && s0.to > s0.from && live.hr > s0.from) {
+        var f = Math.min(1, (live.hr - s0.from) / (s0.to - s0.from));
+        r.elapsed = s0.start + f * s0.dur;
+        pos = Core.at(r.plan, r.elapsed); planned = pos.target + r.bias;
+      }
+    }
+    // Otherwise the ride starts on the plan itself; the plan already begins gently.
     if (r.eff == null) r.eff = planned;
     // If the target is still catching up to the plan and the rider's heart is already ahead of it,
     // move the target to the rider at once. Otherwise the app would hold back a rider who is doing
@@ -889,6 +911,24 @@ if (typeof module !== 'undefined') module.exports = Core;
     } else {
       warn = advance(r, dt, now);
       if (warn !== null && trDev && !trDev.gatt.connected) warn = 'Trainer connection lost. Trying again.';
+      else if (warn !== null && !r.paused) {
+        var pFresh = live.power != null && now - live.powerAt < 4000 && live.power > 15;
+        var off = pFresh && r.lastSent != null && Math.abs(live.power - r.lastSent) > 25;
+        r.offSince = off ? (r.offSince || now) : null;
+        // While the trainer is not following, keep this page's number pinned to what the trainer is
+        // actually delivering, so power does not jump when the other app lets go.
+        // Once detected, stay pinned for 30 seconds before trying again, and keep the warning up.
+        if (r.offSince && now - r.offSince > 8000) r.latchUntil = now + 30000;
+        var latched = r.latchUntil && now < r.latchUntil;
+        if (pFresh && (trRefused || latched)) {
+          var held = Math.max(cfg.minP, Math.min(cfg.maxP, live.power));
+          r.ctrl.power = held; r.cmd = held;
+          r.ctrl.learned = Math.max(-200, Math.min(200, live.power - Core.guessPower(r.ctrl.hrS != null ? r.ctrl.hrS : live.hr, cfg)));
+          r.ctrl.seeded = true;
+        }
+        if (trRefused) warn = 'Your trainer is refusing this page\'s power settings because another app is controlling it. In Zwift, open Pairing and remove the trainer from Controllable.';
+        else if (latched) warn = 'Your trainer is not following this page (it is delivering ' + live.power + ' watts). Power control is paused until it does. Another app is probably controlling it. In Zwift, open Pairing and remove the trainer from Controllable.';
+      }
     }
     if (warn === null) { finish(true); return; }
     if (r.cmd != null && !r.demo) {
