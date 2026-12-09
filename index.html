@@ -335,15 +335,19 @@ var Core = (function () {
   var GAINS = {
     gentle: { kp: 1.2, ki: 0.018 },
     normal: { kp: 2.0, ki: 0.030 },
-    fast: { kp: 3.0, ki: 0.045 }
+    fast: { kp: 3.5, ki: 0.065 }
   };
   // Controller: starting guess + correction for the current gap + slow learned correction.
   function Controller(cfg) {
     this.cfg = cfg;
-    this.learned = 0;   // watts added or removed because the starting guess was off
+    // Watts added or removed because the formula is off for this rider. Remembered between rides.
+    this.remembered = isFinite(cfg.learned) && cfg.learned !== null;
+    this.learned = this.remembered ? Math.max(-200, Math.min(200, cfg.learned)) : 0;
+    this.quick = false; // a first reading taken when the rider starts right at target
     this.power = null;  // last commanded power
     this.hrS = null;    // smoothed heart rate
     this.seeded = false; // whether the learned correction has been set from the rider's real power
+    this.hrSlow = null; this.pFast = null; this.pSlow = null; this.age = 0; // for judging steadiness
   }
   Controller.prototype.smooth = function (hr, dt) {
     if (this.hrS == null) this.hrS = hr;
@@ -360,7 +364,26 @@ var Core = (function () {
     // The formula behind base is only a rough guess and can be far off for a fit rider.
     // Once the rider is near target, start from the power they are actually producing. Not earlier:
     // at the start of a ride heart rate lags well behind power, and the pairing would mislead.
-    if (!this.seeded && measured != null && measured > 40 && Math.abs(e) <= 5) {
+    // Steady means heart rate and power have both settled: a fast and a slow average agree.
+    // Right after a start, a reload or a pause, heart rate still reflects earlier effort, and
+    // pairing it with the current power would teach the controller the wrong lesson.
+    this.age += dt;
+    if (this.hrSlow == null) this.hrSlow = hrS;
+    this.hrSlow += (dt / (30 + dt)) * (hrS - this.hrSlow);
+    if (measured != null) {
+      if (this.pFast == null) { this.pFast = measured; this.pSlow = measured; }
+      this.pFast += (dt / (4 + dt)) * (measured - this.pFast);
+      this.pSlow += (dt / (30 + dt)) * (measured - this.pSlow);
+    }
+    var steady = this.age >= 45 && Math.abs(hrS - this.hrSlow) < 1.5 && this.pFast != null && Math.abs(this.pFast - this.pSlow) < 10;
+    // With nothing remembered, a rider who starts right at target is already producing about the
+    // right power, so take that as a first reading rather than dropping to the generic formula.
+    if (!this.seeded && !this.quick && !this.remembered && measured != null && measured > 40 && Math.abs(e) <= 2) {
+      this.learned = Math.max(-200, Math.min(200, measured - base - p));
+      this.power = Math.max(c.minP, Math.min(c.maxP, measured));
+      this.quick = true;
+    }
+    if (!this.seeded && measured != null && measured > 40 && Math.abs(e) <= 5 && steady) {
       // The rider's current heart rate goes with the power they are producing now, so the
       // correction is measured against that, not against the target.
       this.learned = Math.max(-200, Math.min(200, measured - guessPower(hrS, c)));
@@ -822,7 +845,7 @@ if (typeof module !== 'undefined') module.exports = Core;
   function start(demo) {
     if (!planOk) return;
     ride = {
-      plan: Core.expand(blocks, cfg.rate), eff: null, ctrl: new Core.Controller(cfg), sim: demo ? new Core.Sim() : null, demo: demo,
+      plan: Core.expand(blocks, cfg.rate), eff: null, ctrl: new Core.Controller(Object.assign({}, cfg, { learned: load('atl.learned', null) })), sim: demo ? new Core.Sim() : null, demo: demo,
       elapsed: 0, last: Date.now(), paused: false, bias: 0, pts: [], lastPt: -99, lastSent: null, lastSentAt: 0,
       idleSince: null, overCeil: false, cmd: null, n: 0, inBand: 0, sumHr: 0, sumP: 0, nP: 0, pAcc: 0, pAccN: 0
     };
@@ -886,6 +909,11 @@ if (typeof module !== 'undefined') module.exports = Core;
       if (live.hr >= cfg.ceil) r.overCeil = true; else if (live.hr < cfg.ceil - 5) r.overCeil = false;
       if (r.overCeil) { r.ctrl.smooth(live.hr, dt); r.ctrl.power = cfg.minP; r.cmd = cfg.minP; warn = 'You reached your ceiling of ' + cfg.ceil + ' bpm. Resistance is at the minimum.'; }
       else r.cmd = r.ctrl.step(target, live.hr, dt, idle, live.power != null && now - live.powerAt < 4000 ? live.power : null);
+      // Once the rider has held near target for a while, remember what the controller learned
+      // about them, so the next ride or a reload starts from it instead of the generic formula.
+      if (!r.demo && !r.overCeil && r.ctrl.age > 120 && Math.abs(target - live.hr) <= 3 && now - (r.savedAt || 0) > 30000) {
+        r.savedAt = now; save('atl.learned', Math.round(r.ctrl.learned));
+      }
       if (idle) warn = 'Start pedaling to continue. The clock is stopped.';
     }
     if (running && hrFresh) {
