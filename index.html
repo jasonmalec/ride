@@ -343,6 +343,7 @@ var Core = (function () {
     this.learned = 0;   // watts added or removed because the starting guess was off
     this.power = null;  // last commanded power
     this.hrS = null;    // smoothed heart rate
+    this.seeded = false; // whether the learned correction has been set from the rider's real power
   }
   Controller.prototype.smooth = function (hr, dt) {
     if (this.hrS == null) this.hrS = hr;
@@ -350,12 +351,19 @@ var Core = (function () {
     this.hrS += a * (hr - this.hrS);
     return this.hrS;
   };
-  Controller.prototype.step = function (target, hr, dt, freeze) {
+  Controller.prototype.step = function (target, hr, dt, freeze, measured) {
     var c = this.cfg, g = GAINS[c.resp] || GAINS.normal;
     var hrS = this.smooth(hr, dt);
     var e = target - hrS;
     var base = guessPower(target, c);
     var p = Math.max(-60, Math.min(60, g.kp * e));
+    // The formula behind base is only a rough guess and can be far off for a fit rider.
+    // On the first reading of real pedaling power, start from what the rider is actually producing.
+    if (!this.seeded && measured != null && measured > 40) {
+      this.learned = Math.max(-200, Math.min(200, measured - base - p));
+      if (this.power != null) this.power = Math.max(c.minP, Math.min(c.maxP, measured));
+      this.seeded = true;
+    }
     var raw = base + p + this.learned;
     var satHi = raw >= c.maxP && e > 0, satLo = raw <= c.minP && e < 0;
     if (!freeze && !satHi && !satLo) {
@@ -363,7 +371,13 @@ var Core = (function () {
       this.learned = Math.max(-200, Math.min(200, this.learned + g.ki * eI * dt));
     }
     var want = Math.max(c.minP, Math.min(c.maxP, raw));
-    if (this.power == null) this.power = Math.max(c.minP, Math.min(c.maxP, base));
+    if (this.power == null) this.power = Math.max(c.minP, Math.min(c.maxP, this.seeded ? raw : base));
+    // Never lower power while heart rate is below target, and never raise it while above.
+    // When this rule holds power, fold the difference into the learned correction so that
+    // power does not lurch the moment heart rate crosses the target.
+    if (e > 1 && want < this.power) { this.learned += this.power - want; want = this.power; }
+    else if (e < -1 && want > this.power) { this.learned -= want - this.power; want = this.power; }
+    this.learned = Math.max(-200, Math.min(200, this.learned));
     var maxStep = 4 * dt;
     this.power += Math.max(-maxStep, Math.min(maxStep, want - this.power));
     return this.power;
@@ -849,7 +863,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     } else {
       if (live.hr >= cfg.ceil) r.overCeil = true; else if (live.hr < cfg.ceil - 5) r.overCeil = false;
       if (r.overCeil) { r.ctrl.smooth(live.hr, dt); r.ctrl.power = cfg.minP; r.cmd = cfg.minP; warn = 'You reached your ceiling of ' + cfg.ceil + ' bpm. Resistance is at the minimum.'; }
-      else r.cmd = r.ctrl.step(target, live.hr, dt, idle);
+      else r.cmd = r.ctrl.step(target, live.hr, dt, idle, live.power != null && now - live.powerAt < 4000 ? live.power : null);
       if (idle) warn = 'Start pedaling to continue. The clock is stopped.';
     }
     if (running && hrFresh) {
