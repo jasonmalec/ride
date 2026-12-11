@@ -253,6 +253,15 @@ body.riding[data-zone="high"] #rHr{color:#FFC2B8}
   <ol class="steps">
     <li>On iPhone or iPad, use the Bluefy browser. Safari cannot reach Bluetooth devices.</li>
     <li>Some older trainers and straps accept only one Bluetooth connection. Disconnect them from other apps first.</li>
+    <li>On a Mac, a device can stay connected to the computer after a ride and stop showing in the list. Turning the Mac's Bluetooth off and on frees it.</li>
+  </ol>
+  <h2>Reconnect without the list (Chrome on a computer)</h2>
+  <p>Chrome can let this page reconnect straight to devices you have used before, so you never depend on the list. It takes two of Chrome's experimental settings:</p>
+  <ol class="steps">
+    <li>Type chrome://flags in the address bar.</li>
+    <li>Search for "Use the new permissions backend for Web Bluetooth" and set it to Enabled.</li>
+    <li>Search for "Experimental Web Platform features" and set it to Enabled.</li>
+    <li>Press Relaunch, then connect your strap and trainer once from the list. After that, the page reconnects to them on its own.</li>
   </ol>
 </div></div>
 
@@ -825,18 +834,53 @@ if (typeof module !== 'undefined') module.exports = Core;
     var h = hrDev, t = trDev; hrDev = null; trDev = null; release(h); release(t);
   });
   function failText(e) { return 'Found it, but could not connect' + (e && e.message ? ' (' + e.message + ')' : '') + '. Close other apps using it, then try again.'; }
-  $('btnHr').addEventListener('click', function () {
-    var old = hrDev; hrDev = null; release(old); if (old) setStatus('hr', 'Not connected', false);
-    navigator.bluetooth.requestDevice({ filters: [{ services: [0x180D] }] }).then(function (dev) {
-      hrDev = dev; setStatus('hr', 'Connecting', false); watch(dev, 'hr', setupHr); return setupHr(dev);
-    }).catch(function (e) { setStatus('hr', e && e.name === 'NotFoundError' ? 'No strap was chosen. If yours was not in the list: put it on (most straps only switch on against skin), then disconnect it from Zwift and any other app.' : failText(e), false); });
-  });
-  $('btnTr').addEventListener('click', function () {
-    var old = trDev; trDev = null; trChar = null; release(old); if (old) setStatus('tr', 'Not connected', false);
-    navigator.bluetooth.requestDevice({ filters: [{ services: [0x1826] }, { services: [0x1818] }, { namePrefix: 'KICKR' }], optionalServices: [0x1826, 0x1818] }).then(function (dev) {
-      trDev = dev; trChar = null; setStatus('tr', 'Connecting', false); watch(dev, 'tr', setupTrainer); return setupTrainer(dev);
-    }).catch(function (e) { setStatus('tr', e && e.name === 'NotFoundError' ? 'No trainer was chosen. If yours was not in the list: pedal a few turns to wake it, then disconnect it from Zwift, the Wahoo app and any other app.' : failText(e), false); });
-  });
+  // Devices this browser has already been allowed to use. On a Mac, a strap or trainer can stay
+  // connected to the computer after a page lets go; it then stops announcing itself and never shows
+  // in Chrome's list. Reconnecting straight to a known device works even then.
+  var KIND = {
+    hr: { key: 'atl.devHr', setup: setupHr, pick: function () { return navigator.bluetooth.requestDevice({ filters: [{ services: [0x180D] }] }); },
+      empty: 'Your strap did not appear. Put it on (most only switch on against skin) and close other apps using it. If the list stays empty, turn your Mac\'s Bluetooth off and on, then try again.' },
+    tr: { key: 'atl.devTr', setup: setupTrainer, pick: function () { return navigator.bluetooth.requestDevice({ filters: [{ services: [0x1826] }, { services: [0x1818] }, { namePrefix: 'KICKR' }], optionalServices: [0x1826, 0x1818] }); },
+      empty: 'Your trainer did not appear. Pedal a few turns to wake it and close other apps using it. If the list stays empty, turn your Mac\'s Bluetooth off and on, then try again.' }
+  };
+  function getDev(k) { return k === 'hr' ? hrDev : trDev; }
+  function setDev(k, d) { if (k === 'hr') hrDev = d; else { trDev = d; trChar = null; } }
+  function known(k) {
+    var id = load(KIND[k].key, null);
+    if (!id || !navigator.bluetooth || !navigator.bluetooth.getDevices) return Promise.resolve(null);
+    return navigator.bluetooth.getDevices().then(function (list) { return list.filter(function (d) { return d.id === id; })[0] || null; }).catch(function () { return null; });
+  }
+  function within(ms, pr) { return Promise.race([pr, new Promise(function (_, no) { setTimeout(function () { no(new Error('timed out')); }, ms); })]); }
+  function attach(k, dev) {
+    setDev(k, dev); setStatus(k, 'Connecting to ' + (dev.name || 'device'), false);
+    watch(dev, k, KIND[k].setup);
+    return KIND[k].setup(dev).then(function () { save(KIND[k].key, dev.id); });
+  }
+  var pickNext = { hr: false, tr: false };
+  function connect(k) {
+    var old = getDev(k); setDev(k, null); release(old); if (old) setStatus(k, 'Not connected', false);
+    var direct = pickNext[k] ? Promise.resolve(null) : known(k);
+    pickNext[k] = false;
+    return direct.then(function (dev) {
+      if (!dev) return pick(k);
+      return within(8000, attach(k, dev)).catch(function () {
+        release(dev); setDev(k, null); pickNext[k] = true;
+        setStatus(k, 'Could not reach ' + (dev.name || 'your device') + ' directly. Press Connect again to pick it from the list.', false);
+      });
+    });
+  }
+  function pick(k) {
+    return KIND[k].pick().then(function (dev) { return attach(k, dev); })
+      .catch(function (e) { setStatus(k, e && e.name === 'NotFoundError' ? KIND[k].empty : failText(e), false); });
+  }
+  $('btnHr').addEventListener('click', function () { connect('hr'); });
+  $('btnTr').addEventListener('click', function () { connect('tr'); });
+  // When the page opens, quietly reconnect to known devices.
+  setTimeout(function () {
+    ['hr', 'tr'].forEach(function (k) {
+      known(k).then(function (dev) { if (dev && !getDev(k)) within(8000, attach(k, dev)).catch(function () { release(dev); if (getDev(k) === dev) setDev(k, null); setStatus(k, 'Not connected', false); }); });
+    });
+  }, 300);
   var hasBt = !!navigator.bluetooth;
   if (!hasBt) { $('noBt').style.display = ''; $('btnHr').disabled = true; $('btnTr').disabled = true; }
   function ready() { return !!(hrDev && hrDev.gatt.connected && trDev && trDev.gatt.connected && trChar); }
